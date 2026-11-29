@@ -11,7 +11,7 @@ An OCR-augmented, multimodal Retrieval-Augmented Generation (RAG) system that an
 
 ## Results
 
-Three systems were compared with the same model (GPT-4o), temperature and system prompt:
+Three systems were compared in the term paper, with the same model (GPT-4o), temperature and system prompt:
 
 | System | Retrieval index | What the LLM sees | Correct (of 50) | Accuracy |
 |---|---|---|---|---|
@@ -35,7 +35,7 @@ Three systems were compared with the same model (GPT-4o), temperature and system
 
 ```mermaid
 flowchart TD
-    M["Service manual<br/>1,443 HTML pages, text + diagrams + tables"] --> E["ETL<br/>DOM cleaning, image extraction, Tesseract OCR"]
+    M["Service manual<br/>1,442 HTML pages, text + diagrams + tables"] --> E["ETL<br/>DOM cleaning, image extraction, Tesseract OCR"]
     E --> V[("Vector store<br/>one embedding per page<br/>HTML text + OCR text")]
     Q["Question"] --> QE["Embed question"]
     QE --> S["Cosine similarity<br/>top 5 pages, score ≥ 0.5"]
@@ -54,7 +54,7 @@ flowchart TD
 
 - **Pages:** a stratified sample of 30 pages: 10 image-only, 10 text-only and 10 mixed.
 - **Questions:** 50 queries written from those pages, in three categories: visually dependent (a value or label read from a diagram), procedural (multi-step or across sections) and factual (a direct lookup).
-- **Controlled setup:** all three systems use the same model, temperature and system prompt, which tells the model to say it doesn't know rather than guess.
+- **Controlled setup:** in the term paper's evaluation, all three systems used the same model, temperature and system prompt, which tells the model to say it doesn't know rather than guess.
 - **Comparison script:** [`evaluation_chat.py`](evaluation_chat.py) runs all three systems on the same question and shows their answers and retrieved pages side by side.
 
 ## Why not CLIP?
@@ -83,7 +83,8 @@ Exploratory tests with CLIP gave cosine similarities below 0.30 between text que
 │   ├── test_clip.py            # CLIP cross-modal analysis
 │   └── test_ocr.py             # OCR embedding analysis
 ├── manual/
-│   └── pages/                  # The service manual: 1,443 HTML pages with images
+│   ├── pages/                  # The service manual: 1,442 HTML pages
+│   └── images/                 # The diagrams, tables and photos the pages link to
 ├── docs/
 │   └── term_paper.pdf          # Term paper: method, results, discussion
 └── requirements.txt
@@ -120,11 +121,14 @@ Create a file named `.env` in the project folder with your API key:
 OPENROUTER_API_KEY=your-key-here
 ```
 
-If Tesseract isn't on your `PATH`, point to it with an environment variable:
+On Windows, Tesseract is found automatically in its default folder (`C:\Program Files\Tesseract-OCR`). If it's installed elsewhere, point to it with an environment variable:
+
+```powershell
+$env:TESSERACT_CMD = "D:\Tools\Tesseract-OCR\tesseract.exe"   # Windows (PowerShell)
+```
 
 ```bash
-set TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe   # Windows
-export TESSERACT_CMD=/usr/bin/tesseract                          # Linux/macOS
+export TESSERACT_CMD=/usr/bin/tesseract                       # Linux/macOS
 ```
 
 ## Usage
@@ -135,7 +139,7 @@ export TESSERACT_CMD=/usr/bin/tesseract                          # Linux/macOS
 python rag_chat.py
 ```
 
-The OCR results ship with the repo (`manual/pages/ocr_cache.json`), so the first run only has to embed the pages; the embeddings are then cached in `data/manual_embeddings.pkl` and later runs start quickly. You can choose the model at startup (GPT-4o, GPT-4o mini, Gemini 2.5 Flash, Llama 4 Maverick or Claude Sonnet 4, all via OpenRouter).
+The first run OCRs every image and embeds every page, which takes a while; both results are cached (`manual/pages/ocr_cache.json` and `data/manual_embeddings.pkl`), so later runs start quickly. `evaluation_chat.py` keeps its own embedding caches for systems A and B. You can choose the model at startup (GPT-4o, GPT-4o mini, Gemini 2.5 Flash, Llama 4 Maverick or Claude Sonnet 4, all via OpenRouter).
 
 **LLM only (System C):**
 
