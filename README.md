@@ -1,161 +1,163 @@
 # Multimodal RAG for Automotive Service Manuals
 
-An OCR-augmented, multimodal Retrieval-Augmented Generation system that answers technical questions about the 2013 BMW 335i (E93, N55) by retrieving relevant pages from an HTML-based service manual and grounding LLM responses in both text and images. Built as a research project for the **Practical Studies Industry 4.0** course at Hochschule Hof.
+An OCR-augmented, multimodal Retrieval-Augmented Generation (RAG) system that answers technical questions about the 2013 BMW 335i Convertible (E93, N55) from an HTML service manual, grounding the LLM's answers in both the page text and the page images. Built as a term paper for the **Practical Studies Industry 4.0** course at Hochschule Hof; the full paper is in [`docs/term_paper.pdf`](docs/term_paper.pdf).
 
-The full academic term paper is included at [`docs/term_paper.pdf`](docs/term_paper.pdf).
+**Highlights**
 
-## Key Results
+- **88% vs 38% vs 12%:** on a 50-query evaluation set, OCR-augmented multimodal RAG answered more than twice as many questions correctly as text-only RAG, and seven times as many as the LLM alone.
+- **OCR for retrieval, images for reasoning:** text read from diagrams and tables makes image-only pages findable; the original images go to the LLM, so OCR errors don't end up in the answer.
+- **Zero-shot:** no fine-tuning and no annotated training data; any HTML-based service manual works.
+- **Abstains instead of guessing:** when nothing relevant is retrieved, the system says it doesn't know rather than inventing a repair procedure.
 
-Three systems were compared on a 50-query evaluation set spanning visually dependent, procedural, and factual questions:
+## Results
 
-| System | Method | Accuracy |
-|---|---|---|
-| **A — Multimodal RAG + OCR** | Text + OCR embeddings, images sent to LLM | **88%** |
-| B — Text-Only RAG | HTML text only, no OCR, no images | 38% |
-| C — Direct LLM | No retrieval, query only | 12% |
+Three systems were compared with the same model (GPT-4o), temperature and system prompt:
 
-OCR-augmented multimodal retrieval more than doubled the accuracy of text-only RAG and was 7× more accurate than using the LLM alone.
+| System | Retrieval index | What the LLM sees | Correct (of 50) | Accuracy |
+|---|---|---|---|---|
+| **A: Multimodal RAG + OCR** | HTML text + OCR text | retrieved text + original images | **44** | **88%** |
+| B: Text-only RAG | HTML text | retrieved text | 19 | 38% |
+| C: LLM only | none | the question only | 6 | 12% |
 
-## Architecture
+**Where the difference comes from**, one example per page type (from the term paper):
 
-```
-                          ┌─────────────────────────────────────┐
-                          │       Service Manual (1400+ pages)  │
-                          │  HTML text + diagrams + schematics  │
-                          └──────────┬──────────────────────────┘
-                                     │
-                          ┌──────────▼──────────┐
-                          │    ETL Pipeline      │
-                          │  • DOM cleaning      │
-                          │  • Image extraction  │
-                          │  • Tesseract OCR     │
-                          └──────────┬──────────┘
-                                     │
-                          ┌──────────▼──────────┐
-                          │  Vector Store        │
-                          │  (text + OCR → embeddings)
-                          └──────────┬──────────┘
-                                     │
-        User Query ──► Embed ──► Cosine Similarity Search (top-k)
-                                     │
-                          ┌──────────▼──────────┐
-                          │  Retrieved pages     │
-                          │  text + original     │
-                          │  images (base64)     │
-                          └──────────┬──────────┘
-                                     │
-                          ┌──────────▼──────────┐
-                          │  Multimodal LLM      │
-                          │  (GPT-4o via         │
-                          │   OpenRouter)         │
-                          └──────────┬──────────┘
-                                     │
-                              Grounded Answer
+| Question | A: Multimodal + OCR | B: Text-only | C: LLM only |
+|---|---|---|---|
+| *Tolerance for the front axle's total toe adjustment?* (value only in a table image) | **0° 14′ ± 4′** ✅ | no page found | 0.10° ± 0.20° ❌ |
+| *Expected vacuum at the wastegate actuator at 3K RPM, no load?* (value in a diagram) | **10–14 inHg** ✅ | no page found | 5–10 inHg ❌ |
+| *Test Plan code for fuel pressure control errors?* (plain text page) | **B1214_DI6KDR** ✅ | **B1214_DI6KDR** ✅ | STEUERN HD ❌ |
+
+- **Image-only and mixed pages:** without OCR, the page holding the answer is never retrieved, and the LLM on its own produces plausible but wrong numbers.
+- **Text-only pages:** text retrieval is enough; OCR adds nothing there, but costs nothing in accuracy.
+- **Broad diagnostic questions** (*"My ignition doesn't work, what can I do?"*): both RAG systems abstain, while the LLM alone writes a confident step-by-step guide that isn't grounded in the manual.
+
+## How it works
+
+```mermaid
+flowchart TD
+    M["Service manual<br/>1,443 HTML pages, text + diagrams + tables"] --> E["ETL<br/>DOM cleaning, image extraction, Tesseract OCR"]
+    E --> V[("Vector store<br/>one embedding per page<br/>HTML text + OCR text")]
+    Q["Question"] --> QE["Embed question"]
+    QE --> S["Cosine similarity<br/>top 5 pages, score ≥ 0.5"]
+    V --> S
+    S -->|no page above 0.5| X["Abstain:<br/>'Sorry, I don't know …'"]
+    S -->|pages found| P["Prompt: page text + original images"]
+    P --> L["GPT-4o via OpenRouter<br/>temperature 0"]
+    L --> A["Grounded answer"]
 ```
 
-**Why OCR + images?** OCR text is used for *retrieval* (embedding and similarity search), while original images are sent to the LLM for *reasoning*. This avoids propagating OCR errors into the answer while still enabling retrieval of pages where critical data is locked in diagrams and tables.
+- **OCR text is used only for retrieval.** It's embedded together with the page's HTML text, so a question about a value that only appears in a table image still finds the right page.
+- **The original images are what the LLM reasons over.** Sending the images rather than the OCR text keeps OCR misreads (spacing, symbols, small labels) out of the answer.
+- **One page, one chunk.** Each HTML page is a single retrieval unit, which keeps diagrams, captions and the steps that refer to them together.
 
-## Project Structure
+## Evaluation method
+
+- **Pages:** a stratified sample of 30 pages: 10 image-only, 10 text-only and 10 mixed.
+- **Questions:** 50 queries written from those pages, in three categories: visually dependent (a value or label read from a diagram), procedural (multi-step or across sections) and factual (a direct lookup).
+- **Controlled setup:** all three systems use the same model, temperature and system prompt, which tells the model to say it doesn't know rather than guess.
+- **Comparison script:** [`evaluation_chat.py`](evaluation_chat.py) runs all three systems on the same question and shows their answers and retrieved pages side by side.
+
+## Why not CLIP?
+
+Exploratory tests with CLIP gave cosine similarities below 0.30 between text queries and technical diagrams, even when the image held the answer. CLIP was trained on natural images with captions, not on schematics, torque tables or alignment charts. OCR text embeddings retrieved the same pages reliably (similarities above 0.5), so OCR became the retrieval backbone. The analysis scripts are in [`exploratory/`](exploratory/), the full discussion in the term paper.
+
+## Limitations
+
+- OCR struggles with dense or low-resolution diagrams and doesn't capture spatial layout, such as which cell of a table a value belongs to.
+- RAG works best on specific, well-defined questions; for broad diagnostic questions it abstains rather than helping.
+- Sending images makes multimodal queries more expensive in tokens than text-only retrieval.
+- The evaluation covers one manual for one vehicle; generalization to other manufacturers is untested.
+
+## Project structure
 
 ```
-├── rag_chat.py                 # System A: Multimodal RAG + OCR
-├── llm_chat.py                 # System C: Direct LLM (no retrieval)
-├── evaluation_chat.py          # Comparative evaluation (runs all 3 systems)
+├── rag_chat.py                 # System A: multimodal RAG + OCR (interactive)
+├── llm_chat.py                 # System C: LLM only, no retrieval
+├── evaluation_chat.py          # Runs systems A, B and C on the same question
 ├── core/
-│   ├── llm_interface.py        # OpenRouter API (chat, embeddings, image encoding)
+│   ├── llm_interface.py        # OpenRouter API: chat, embeddings, image encoding
 │   └── model_map.py            # Model registry
 ├── data/
-│   └── service_manual_data.py  # HTML parser + Tesseract OCR + data loader
+│   └── service_manual_data.py  # HTML parser, Tesseract OCR, data loader
 ├── exploratory/
-│   ├── test_clip.py            # CLIP cross-modal analysis (showed poor results)
-│   └── test_ocr.py             # OCR embedding analysis (confirmed as primary strategy)
-├── manual/                     # Service manual dataset
-│   └── pages/                  # 1400+ HTML pages with embedded images
+│   ├── test_clip.py            # CLIP cross-modal analysis
+│   └── test_ocr.py             # OCR embedding analysis
+├── manual/
+│   └── pages/                  # The service manual: 1,443 HTML pages with images
 ├── docs/
-│   └── term_paper.pdf          # Full academic term paper with methodology and results
-├── requirements.txt
-└── .env.example
+│   └── term_paper.pdf          # Term paper: method, results, discussion
+└── requirements.txt
 ```
+
+## Dataset
+
+The service manual for the 2013 BMW 335i Convertible (E93, L6-3.0L Turbo, N55) comes from [Operation CHARM](https://charm.li), a free community collection of vehicle service manuals, and is included in [`manual/`](manual/) so the system runs out of the box.
 
 ## Setup
 
-### Prerequisites
+**Prerequisites**
 
 - Python 3.11+
 - [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) installed on your system
 - An [OpenRouter](https://openrouter.ai/) API key
 
-### Installation
+**Install**
 
 ```bash
 git clone https://github.com/eshkurti/multimodal-rag-service-manual.git
 cd multimodal-rag-service-manual
 
 python -m venv .venv
-.venv\Scripts\activate         # Windows
-# source .venv/bin/activate        # Linux/macOS
+.venv\Scripts\activate          # Windows
+# source .venv/bin/activate     # Linux/macOS
 
 pip install -r requirements.txt
-
-cp .env.example .env.example
-# Edit .env.example and add your OpenRouter API key
 ```
 
-If Tesseract is not in your system PATH, set the path via environment variable:
+Create a file named `.env` in the project folder with your API key:
+
+```
+OPENROUTER_API_KEY=your-key-here
+```
+
+If Tesseract isn't on your `PATH`, point to it with an environment variable:
+
 ```bash
-export TESSERACT_CMD="/usr/bin/tesseract"          # Linux
-set TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe  # Windows
+set TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe   # Windows
+export TESSERACT_CMD=/usr/bin/tesseract                          # Linux/macOS
 ```
 
 ## Usage
 
 **Multimodal RAG chatbot (System A):**
+
 ```bash
 python rag_chat.py
 ```
 
-On first run, the system embeds all ~1400 pages (text + OCR) and caches the result. Subsequent runs load from cache.
+The OCR results ship with the repo (`manual/pages/ocr_cache.json`), so the first run only has to embed the pages; the embeddings are then cached in `data/manual_embeddings.pkl` and later runs start quickly. You can choose the model at startup (GPT-4o, GPT-4o mini, Gemini 2.5 Flash, Llama 4 Maverick or Claude Sonnet 4, all via OpenRouter).
 
-**Direct LLM baseline (System C):**
+**LLM only (System C):**
+
 ```bash
 python llm_chat.py
 ```
 
-**Run all three systems on the same query:**
+**All three systems on one question:**
+
 ```bash
 python evaluation_chat.py "What is the tolerance for the front axle total toe adjustment?"
 ```
 
-### Example Queries
+**Example questions**
 
-Visually dependent (data locked in diagrams):
-- `What is the tolerance for the front axle's total toe adjustment?`
-- `What is the expected vacuum range at Waste Gate Actuator Bank at 3K RPM No Load?`
+- Visually dependent: *What is the expected vacuum range at Waste Gate Actuator Bank at 3K RPM No Load?*
+- Procedural: *What is the Test Plan code that may show errors regarding fuel pressure control?*
+- Factual: *What is the maximum negative camber difference allowed between the left and right front wheels?*
 
-Procedural (multi-step reasoning):
-- `What is the Test Plan code that may show errors regarding fuel pressure control?`
+## Tech stack
 
-Factual (direct lookup):
-- `What is the maximum negative camber difference allowed between the left and right front wheels?`
-
-## Why CLIP Didn't Work
-
-Exploratory testing with CLIP showed cosine similarity scores below 0.30 between text queries and technical diagrams/schematics, even when the images contained directly relevant content. CLIP was trained on natural images and captions, not on automotive schematics, torque tables, or alignment specification charts. The [`exploratory/`](exploratory/) directory contains the analysis scripts. Full discussion in the term paper.
-
-## Tech Stack
-
-- **Embeddings**: `text-embedding-3-small` (via OpenRouter)
-- **LLM**: GPT-4o multimodal (via OpenRouter) — supports text + image input
-- **OCR**: Tesseract (with JSON caching to avoid repeated processing)
-- **ETL**: BeautifulSoup for HTML parsing, Pillow for image handling
-- **Dataset**: 1400+ HTML pages from a community BMW E93 service manual
-- **Evaluation**: 50-query stratified test set (visually dependent, procedural, factual)
-
-## Design Decisions
-
-**Document-level chunking**: Each HTML page is treated as a single retrieval unit rather than splitting into smaller chunks. This preserves spatial and procedural relationships between diagrams, captions, and instructions that would be lost with typical chunk-based approaches.
-
-**OCR for retrieval, images for reasoning**: OCR-extracted text is embedded into the vector store for search, but original images are sent to the multimodal LLM. This separates the retrieval concern (where noisy OCR is acceptable) from the reasoning concern (where visual fidelity matters).
-
-**Zero-shot pipeline**: No fine-tuning or domain-specific training required. The system works with any HTML-based service manual without annotation, making it practical for deployment across different vehicle models and manufacturers.
-
+- **Embeddings:** `text-embedding-3-small` via OpenRouter, cosine similarity in NumPy
+- **LLM:** GPT-4o (multimodal: text + images) via OpenRouter
+- **OCR:** Tesseract via `pytesseract`, with a JSON cache
+- **ETL:** BeautifulSoup for HTML, Pillow for images
